@@ -1,4 +1,4 @@
-# The Wandering Kettle — AI Engineering Assignment (Parts A–D)
+# Knowledge Assistant Bot — AI Engineering Assignment (Parts A–D)
 
 This project builds a café question-answering system in four stages: semantic retrieval (RAG), MCP tool exposure, LLM-grounded answers, and an explicit iterative tool-using agent. The café source documents are in `data/documents/`; implementation is organized in `src/` and `steps/`.
 
