@@ -72,4 +72,4 @@ uv run python steps/04_rag.py --all
 
 For Parts C and D, Ollama must be installed, running, and have the configured model available. See [Setup and configuration](#setup-and-configuration). Do not describe the latest Part C output as seven successful answers; it ended in abstentions.
 
-**Demo video:** _Add the recording URL here after recording._
+**Demo video:**[ _recording._](https://drive.google.com/file/d/1b0jTiIQB-Bguj1H1C7ODlCSMaECTdtus/view?usp=sharing)
