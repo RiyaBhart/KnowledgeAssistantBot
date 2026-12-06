@@ -26,7 +26,9 @@ def search_cafe(query: str, top_k: int = 3, improved: bool = False) -> str:
         raise ValueError("improved must be true or false")
 
     collection_name = CHUNKED_COLLECTION if improved else BASELINE_COLLECTION
-    hits = search(query=query, top_k=top_k, collection_name=collection_name)
+    # `retrieval.search` names its question argument `question`; keep the MCP
+    # tool's public argument named `query` while adapting it at this boundary.
+    hits = search(question=query, top_k=top_k, collection_name=collection_name)
     if not hits:
         return "No matching café passages were found."
     return "\n\n".join(

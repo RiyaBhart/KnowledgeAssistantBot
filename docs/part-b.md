@@ -49,7 +49,7 @@ Both clients list the discovered tools and call `search_cafe` with the question 
 
 ### Trace status
 
-No request/response trace is included as observed output because although `uv` is installed, dependency sync timed out downloading `pywin32`; the MCP SDK, ChromaDB, and Sentence Transformers are not installed in the project environment. The exact command to produce the trace is:
+The user supplied both a pre-fix failure trace and a post-fix successful trace. After changing the wrapper to pass `question=query`, raw JSON-RPC `tools/call` and SDK `session.call_tool` both returned `isError=false` with `faq.txt` text. The observed outputs are summarized in [`docs/evidence/user-run-2026-12-06-followup.md`](evidence/user-run-2026-12-06-followup.md). Run the clients again if you need a fresh trace for the video:
 
 ```bash
 uv sync

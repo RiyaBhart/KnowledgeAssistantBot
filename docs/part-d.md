@@ -4,13 +4,13 @@
 
 The Part C example makes one model tool decision, performs one retrieval, then asks the model for an answer. Part D is an explicit, visible loop in `src/client/agent.py` (`run_agent_loop`). Each pass through `for iteration_number in range(...)` performs these steps:
 
-1. **Decision:** `ollama_client.chat(...)` receives the original request, the full `history` accumulated so far, and schemas discovered from the MCP server. The model returns either a single tool call or a final answer.
-2. **Action:** Python checks the requested name against the discovered tools, decodes arguments, validates them against the tool's actual input schema, and only then calls `session.call_tool(...)`. The model never executes Python tools itself.
-3. **Observation:** Python appends Ollama's assistant tool-request message and a `role=tool` result message to `history`. The next loop pass sends that history back to the model. The trace prints each decision, arguments, actual tool response, and the next decision.
+1. **Decision:** `ollama_client.chat(...)` receives the original request, the full `history` accumulated so far, and schemas discovered from the MCP server. The model returns one or more tool calls, or a final answer.
+2. **Action:** Python checks each requested name against the discovered tools, decodes arguments, validates them against the tool's actual input schema, and only then calls `session.call_tool(...)`. If one model response contains a batch, the application validates and executes those calls sequentially.
+3. **Observation:** Python appends Ollama's assistant tool-request message and a `role=tool` result message for each call to `history`. The next model turn receives all observations. The trace shows each action, arguments, actual tool response, and either the next action in the same batch or the next model decision.
 
 The MCP server in `src/server/main.py` owns discovery and dispatch. The MCP client is `steps/05_react_agent.py`, which starts that server over the project's stdio transport. `search_cafe` delegates to Part A's `server.retrieval.search`; `list_cafe_documents` and `read_cafe_document` expose the actual source files. MCP standardizes how the client discovers and invokes a tool. The underlying retrieval function, rather than MCP itself, searches café documents.
 
-Available MCP tools are sent to Ollama with their discovered names, descriptions, and JSON input schemas. The controller accepts one call per iteration; the model can request a different tool on the next iteration. Invalid JSON arguments, unknown tool names, invalid arguments, MCP exceptions, and empty results become explicit observations and are not represented as successful retrieval. An identical name-and-arguments call may execute twice; a third identical request is rejected. This still permits a repeated tool with a meaningfully different query. The loop has a configurable maximum and returns a safe stopping response if exhausted.
+Available MCP tools are sent to Ollama with their discovered names, descriptions, and JSON input schemas. Invalid JSON arguments, unknown tool names, invalid arguments, MCP exceptions, and empty results become explicit observations and are not represented as successful retrieval. An identical name-and-arguments call may execute twice; a third identical request is rejected. This still permits a repeated tool with a meaningfully different query. The configured maximum counts model decision turns; the trace separately labels each tool action as an agent step. If the model returns three useful searches together, the application records three sequential action/observation steps before asking again.
 
 ## Grounding and the challenge request
 
@@ -18,7 +18,7 @@ The required challenge is:
 
 > I’m planning to visit the café with my cat. Can I sit outside, what food options are available, and are there any allergy considerations I should know about?
 
-Run it with at least four iterations. The challenge mode asks the model to make three distinct successful `search_cafe` calls before it can finish, so the printed trace shows at least three decision/action/observation turns and then the final decision. The controller gathers source-tagged results as evidence. A final response must be valid structured JSON, state what is not established, and include exact quotes that occur in the accumulated retrieved source passages. The shared Part C validator (`client.rag_utils.validate_grounded_answer`) verifies those quotes and retains source identifiers. Invalid or unsupported evidence results in the fixed abstention.
+Run it with at least four model turns. The challenge mode requires three distinct successful `search_cafe` calls before it can finish, so the printed trace contains at least three tool action/observation steps and then the final model decision. The model may request those searches in one batch or across separate turns; every tool call is still validated and executed by Python. The controller gathers source-tagged results as evidence. A final response must be valid structured JSON, state what is not established, and include exact quotes that occur in the accumulated retrieved source passages. The shared Part C validator (`client.rag_utils.validate_grounded_answer`) verifies those quotes and retains source identifiers. Invalid or unsupported evidence results in the fixed abstention.
 
 The instructions explicitly prevent inferring a cat policy from text about dogs on the terrace. They also constrain food and allergy statements to retrieved passages and tell the model to recommend confirming individual allergy concerns with café staff. The café sources mention dogs on a small terrace, but that alone does not establish whether cats may sit outside. Allergy text is not a personal safety guarantee. The exact answer and passages must be judged from the output of a real run; this workspace has not produced an Ollama/MCP execution trace.
 
@@ -67,12 +67,12 @@ Semantic retrieval can return the nearest passages even when they do not actuall
 No video has been recorded as part of this implementation. To record the requested demonstration manually:
 
 1. Start Ollama and run the setup/index commands above; keep credentials and private environment values out of view.
-2. Run the challenge command and show the MCP tool schemas and the three distinct query decisions.
-3. For each iteration, show the exact tool name and arguments, returned source passage, and subsequent model decision.
+2. Run the challenge command and show the MCP tool schemas and the three distinct search calls. They may arrive from one model turn; the application must still log and execute each call separately.
+3. For each agent step, show the exact tool name and arguments, returned source passage, and next action or model decision.
 4. Show the final response's confirmed facts, not-established cat policy, allergy confirmation advice, citations, and evidence quotes.
 5. Run the Friday-hours example to demonstrate a shorter run ending in a final answer after a tool observation.
 6. In the recording/report, distinguish the source text from the model's interpretation and note any actual failure or empty result. Do not present scripted or mocked test data as a live trace.
 
 ## Verification status in this workspace
 
-The loop controller has deterministic unit tests using scripted model responses and a fake MCP session; these can verify iteration history, duplicate-call handling, and grounded quote checking without external services. They are not a real Ollama/MCP trace. The end-to-end challenge is blocked in this workspace because dependency installation timed out downloading `pywin32`; the Ollama Python package, MCP SDK, ChromaDB, Sentence Transformers, and an Ollama service/model are unavailable. Run the exact setup and challenge commands above after installing dependencies and starting Ollama to produce real decision and retrieval evidence.
+The user supplied a follow-up challenge run after batch handling was added. The agent executed three real searches for cat/outdoor policy, menu options, and allergy notes, and printed their source text. The final answer still abstained instead of giving supported food/allergy details while marking cat access unknown. The prompt and validator have since been updated to retain quote-validated partial answers. The observed run is summarized in [`docs/evidence/user-run-2026-12-06-followup.md`](evidence/user-run-2026-12-06-followup.md). Re-run the challenge to verify the latest final-answer behavior.

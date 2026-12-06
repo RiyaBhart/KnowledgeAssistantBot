@@ -5,7 +5,7 @@
 1. `steps/04_rag.py` starts an MCP stdio client and initializes a session with `server.main`.
 2. The client discovers the server's MCP tool definitions with `session.list_tools()` and converts their names, descriptions, and JSON schemas to Ollama's function-tool format.
 3. Ollama, using `OLLAMA_MODEL`, receives the user's question and tool definitions. **The LLM chooses** a tool name and arguments; it does not execute Python or query ChromaDB.
-4. The client checks that the response contains exactly one `search_cafe` call and validates its JSON arguments. **The client then invokes** the chosen tool via `session.call_tool(...)`.
+4. The client validates each returned `search_cafe` call's JSON arguments. If the model returns complementary searches together, **the client invokes them sequentially** via `session.call_tool(...)`.
 5. The MCP server dispatches `search_cafe` in `src/server/main.py`. That wrapper calls the Part A `server.retrieval.search()` function, which embeds the query and retrieves passages from the selected ChromaDB collection.
 6. The client prints the exact returned passage text, source filenames, and distances. It sends that context and the original question to Ollama for a second model call. The final prompt does not include tool definitions, since the model's task is now to answer from evidence.
 7. The client validates the model's JSON answer and checks that each evidence quote occurs verbatim in a retrieved passage attributed to that source. It then adds the verified source names and quotes to the displayed answer.
@@ -60,4 +60,4 @@ On PowerShell, environment overrides use `$env:OLLAMA_MODEL = "qwen3:1.7b"` and 
 
 ## Verification status
 
-The example could not run in this workspace: dependency installation stopped after a package-host timeout downloading `pywin32`; the `ollama` Python package, MCP SDK, ChromaDB, Sentence Transformers, and an Ollama service/model are unavailable. Consequently, the tool-selection call, MCP retrieval, generated answers, and out-of-scope behavior remain unverified here. After installing dependencies and starting Ollama with the model pulled, run the commands above. `--all` prints a per-question trace suitable for recording observed decisions, retrieved text, and the actual out-of-scope response.
+The user supplied a follow-up run using `qwen3:1.7b`: the first question was answered with hours and last-order citations. The plant-based answer named yuzu soda but cited only a menu listing, which did not establish its dietary classification; the user stopped the run at the Wi-Fi question. The client now defaults omitted `top_k` to 5 and instructs the model to retrieve/cite dietary notes. See [`docs/evidence/user-run-2026-12-06-followup.md`](evidence/user-run-2026-12-06-followup.md). Complete a new `--all` run to verify all seven answers and the out-of-scope response.

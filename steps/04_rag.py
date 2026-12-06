@@ -4,8 +4,8 @@ Examples:
     uv run python steps/04_rag.py "Can I bring my dog inside?"
     uv run python steps/04_rag.py --all
 
-The model proposes one MCP tool call. This client validates it, invokes the
-tool, shows the returned source text, and asks Ollama to answer from that text.
+The model proposes MCP retrieval calls. This client validates and invokes
+them, shows the returned source text, and asks Ollama to answer from that text.
 """
 
 from __future__ import annotations
@@ -43,9 +43,11 @@ TEST_QUESTIONS = [
 ]
 
 TOOL_DECISION_INSTRUCTIONS = """You are choosing an MCP tool for a café question.
-For every question about café facts, call search_cafe exactly once. Do not
-answer from memory or answer the user directly. Use the complete question as
-the search query when practical. Do not choose list_cafe_documents or
+For every question about café facts, call search_cafe. Do not answer from
+memory or answer the user directly. Use top_k=5 and the complete question as
+the search query when practical. For plant-based or dietary claims, retrieve
+and cite the ingredients/dietary notes; a menu listing alone does not establish
+a dietary classification. Do not choose list_cafe_documents or
 read_cafe_document for a question asking for facts."""
 
 GROUNDED_ANSWER_INSTRUCTIONS = f"""Answer only from the retrieved café passages in the user message.
@@ -55,13 +57,17 @@ accessibility, or allergy safety. In particular, do not infer accessibility
 from a floor number or stairs, and do not infer an allergen guarantee from a
 partial ingredient list.
 
-If the passages do not directly support an answer, set abstain to true and
-use this exact answer: {ABSTENTION}
+For a question with both supported and unsupported parts, answer only the
+supported parts and put the unknown details in not_established. Set abstain to
+true and use this exact answer only when none of the requested facts is supported:
+{ABSTENTION}
 
 Return one JSON object with exactly these fields:
-{{"abstain": boolean, "answer": string, "evidence": [{{"source": string, "quote": string}}]}}
+{{"abstain": boolean, "answer": string, "not_established": [string], "evidence": [{{"source": string, "quote": string}}]}}
 For an answer, include at least one exact, short quote copied from a passage
 and its source filename. Every factual claim must be supported by the quotes.
+For dietary classifications, cite the direct classification from allergens.txt;
+a product name or price from a menu is not enough to establish it.
 For an abstention, use an empty evidence list. Never invent a source or quote."""
 
 
@@ -93,6 +99,7 @@ def parse_tool_arguments(raw_arguments: Any) -> dict[str, Any]:
             raise ValueError("top_k must be an integer between 1 and 10")
     if "improved" in arguments and not isinstance(arguments["improved"], bool):
         raise ValueError("improved must be true or false")
+    arguments.setdefault("top_k", 5)
     return arguments
 
 
@@ -125,6 +132,8 @@ def write_grounded_answer(ollama_client: Any, question: str, context: str) -> st
     )
     message = get_field(response, "message")
     content = get_field(message, "content")
+    if not _has_cited_dietary_evidence(question, content):
+        return ABSTENTION
     return validate_grounded_answer(content, parse_evidence_blocks(context))
 
 
@@ -143,6 +152,48 @@ def _short_json(value: Any, limit: int = 500) -> str:
     return text if len(text) <= limit else text[:limit] + "... (truncated)"
 
 
+def _has_direct_dietary_evidence(question: str, context: str) -> bool:
+    """Require a dietary statement in evidence before answering dietary claims."""
+    question_lower = question.casefold()
+    dietary_terms = ("plant-based", "plant based", "vegan", "dairy-free", "without dairy")
+    if not any(term in question_lower for term in dietary_terms):
+        return True
+    context_lower = context.casefold()
+    evidence_terms = (
+        "fully plant based",
+        "without animal products",
+        "without milk",
+        "oat milk",
+        "soy milk",
+    )
+    return any(term in context_lower for term in evidence_terms)
+
+
+def _has_cited_dietary_evidence(question: str, raw_answer: Any) -> bool:
+    """Require the answer itself to cite dietary classification, not a menu name."""
+    question_lower = question.casefold()
+    dietary_terms = ("plant-based", "plant based", "vegan", "dairy-free", "without dairy")
+    if not any(term in question_lower for term in dietary_terms):
+        return True
+    if not isinstance(raw_answer, str):
+        return False
+    try:
+        payload = json.loads(raw_answer)
+    except json.JSONDecodeError:
+        return False
+    evidence = payload.get("evidence") if isinstance(payload, dict) else None
+    if not isinstance(evidence, list):
+        return False
+    direct_phrases = ("fully plant based", "without animal products", "without milk")
+    return any(
+        isinstance(item, dict)
+        and item.get("source") == "allergens.txt"
+        and isinstance(item.get("quote"), str)
+        and any(phrase in item["quote"].casefold() for phrase in direct_phrases)
+        for item in evidence
+    )
+
+
 async def answer_question(
     session: ClientSession,
     ollama_client: Any,
@@ -159,55 +210,56 @@ async def answer_question(
         return
 
     calls = _message_tool_calls(decision)
-    if len(calls) != 1:
-        if not calls:
-            message = get_field(decision, "message")
-            print(
-                "Tool decision: model returned no tool call; "
-                f"content={_short_json(get_field(message, 'content', ''))}"
-            )
-        else:
-            choices = [
-                {
-                    "name": get_field(get_field(call, "function"), "name"),
-                    "arguments": get_field(get_field(call, "function"), "arguments"),
-                }
-                for call in calls[:3]
-            ]
-            print(f"Tool decision: expected one call, received {len(calls)}: {_short_json(choices)}")
+    if not calls:
+        message = get_field(decision, "message")
+        print(
+            "Tool decision: model returned no tool call; "
+            f"content={_short_json(get_field(message, 'content', ''))}"
+        )
         print(ABSTENTION)
         return
 
-    function = get_field(calls[0], "function")
-    tool_name = get_field(function, "name")
-    raw_arguments = get_field(function, "arguments")
-    try:
-        arguments = parse_tool_arguments(raw_arguments)
-    except ValueError as exc:
-        print(f"Malformed tool decision: {exc}; arguments={_short_json(raw_arguments)}")
-        print(ABSTENTION)
-        return
-    if tool_name != EXPECTED_TOOL:
-        print(f"Tool decision: {tool_name!r} is not the required retrieval tool; abstaining.")
-        print(ABSTENTION)
-        return
+    # Some models return complementary searches together. Validate and execute
+    # each call in Python, then ground the answer in all successful results.
+    evidence_contexts: list[str] = []
+    for call_number, call in enumerate(calls, start=1):
+        function = get_field(call, "function")
+        tool_name = get_field(function, "name")
+        raw_arguments = get_field(function, "arguments")
+        try:
+            arguments = parse_tool_arguments(raw_arguments)
+        except ValueError as exc:
+            print(f"Malformed tool decision {call_number}: {exc}; arguments={_short_json(raw_arguments)}")
+            continue
+        if tool_name != EXPECTED_TOOL:
+            print(f"Tool decision {call_number}: {tool_name!r} is not the retrieval tool; skipped.")
+            continue
 
-    print(f"Tool decision: {tool_name}({json.dumps(arguments, ensure_ascii=False)})")
-    try:
-        result = await session.call_tool(tool_name, arguments)
-    except Exception as exc:
-        print(f"MCP tool invocation failed ({type(exc).__name__}); no answer was generated.")
-        print(ABSTENTION)
-        return
-    retrieved_context = "\n\n".join(
-        content.text for content in result.content if content.type == "text"
-    )
-    print("\nRetrieved evidence:")
-    print(retrieved_context or "(empty retrieval result)")
-    if result.is_error or not parse_evidence_blocks(retrieved_context):
+        print(f"Tool decision {call_number}/{len(calls)}: {tool_name}({json.dumps(arguments, ensure_ascii=False)})")
+        try:
+            result = await session.call_tool(tool_name, arguments)
+        except Exception as exc:
+            print(f"MCP tool invocation failed ({type(exc).__name__}); continuing to other calls.")
+            continue
+        retrieved_context = "\n\n".join(
+            content.text for content in result.content if content.type == "text"
+        )
+        print("\nRetrieved evidence:")
+        print(retrieved_context or "(empty retrieval result)")
+        if result.is_error or not parse_evidence_blocks(retrieved_context):
+            print("No usable source evidence from this call.")
+            continue
+        evidence_contexts.append(retrieved_context)
+
+    if not evidence_contexts:
         print("\nNo usable source evidence was returned; abstaining.")
         print(ABSTENTION)
         return
+    if not _has_direct_dietary_evidence(question, "\n\n".join(evidence_contexts)):
+        print("\nRetrieved passages do not directly establish the requested dietary classification; abstaining.")
+        print(ABSTENTION)
+        return
+    retrieved_context = "\n\n".join(evidence_contexts)
 
     try:
         grounded_answer = write_grounded_answer(ollama_client, question, retrieved_context)
